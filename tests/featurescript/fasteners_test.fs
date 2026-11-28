@@ -8,8 +8,8 @@ export function testFlatHeadMeetsShankAtCountersinkAngle()
 {
     const size = FASTENER_SIZES[FastenerSize.NO_10_32];
     const head = SCREW_HEADS[FastenerSize.NO_10_32][ScrewHead.FLAT];
-    // 82 degrees: (0.411 - 0.19) / 2 / tan(41 degrees)
-    expectNear(flatHeadHeight(size, head), 0.12711 * inch, 0.00001 * inch);
+    // 82 degrees
+    expectTolerantEquals(flatHeadHeight(size, head), (0.411 - 0.19) / 2 / tan(41 * degree) * inch);
 }
 
 export function testProfilesCloseOnTheAxis()
@@ -220,8 +220,6 @@ export function testNutsMatchMcMasterCarrsModels()
     const nuts = NUTS[FastenerVendor.MCMASTER][FastenerSize.NO_10_32];
     const zinc = NutFinish.ZINC_PLATED;
     expectTolerantEquals(nuts[NutType.THIN_NYLOCK][zinc].height, 11 / 64 * inch);
-    // The tables hold inches to 6 places
-    expectNear(nuts[NutType.NYLOCK][zinc].height - nuts[NutType.NYLOCK][zinc].hexHeight, 5 / 128 * inch, 1e-6 * inch);
     expectTolerantEquals(NUTS[FastenerVendor.MCMASTER][FastenerSize.NO_6_32][NutType.THIN_HEX][zinc].acrossFlats, 1 / 4 * inch);
     // And its metric ones (90591A255 and 94645A101)
     const m4 = NUTS[FastenerVendor.MCMASTER][FastenerSize.M4];

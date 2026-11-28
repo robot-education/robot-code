@@ -41,18 +41,6 @@ export function expectTolerantEquals(actual, expected)
 }
 
 /**
- * Throws unless `actual` is within `tolerance` of `expected` (numbers, or values with units): only for a value rounded
- * where it's published, such as a vendor's drawing, the rounding its tolerance. Otherwise, `expectTolerantEquals`.
- */
-export function expectNear(actual, expected, tolerance)
-{
-    if (abs(actual - expected) > tolerance)
-    {
-        throw "Expected " ~ toString(expected) ~ " (within " ~ toString(tolerance) ~ "), but got " ~ toString(actual);
-    }
-}
-
-/**
  * Throws unless calling `f` throws. Returns what it threw's message: a `regenError`'s custom message, or what was
  * thrown, as a string.
  */

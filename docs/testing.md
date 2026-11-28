@@ -50,8 +50,9 @@ Tests are FeatureScript files in `tests/featurescript` (outside the code folder,
 `*_test.fs`: each exported function named `test...` is a test, which fails if it throws. They import what they test by
 path (`import(path : "core/loop.fs", version : "");`, and only see what it exports) and `testing.fs` beside them for
 checks (`expectEqual`, `expectTolerantEquals`, `expectThrows`, ...). Compare computed values with
-`expectTolerantEquals`, which uses std's `tolerantEquals` and its tolerances; `expectNear` takes a tolerance, only for a
-value rounded where it's published (a vendor's drawing), the rounding its tolerance. pytest runs them with the rest:
+`expectTolerantEquals`, which uses std's `tolerantEquals` and its tolerances, never a tolerance of your own. Compare with
+a value rounded where it's published (a vendor's drawing) by rounding to its places (`roundToPrecision`), or with the
+formula it was rounded from. pytest runs them with the rest:
 
 ```
 FeatureScript 2960;
@@ -61,7 +62,8 @@ import(path : "testing.fs", version : "");
 
 export function testSprocketPitchDiameter()
 {
-    expectNear(2 * getSprocketRadius(0.25 * inch, 16), 1.2815 * inch, 0.0001 * inch);
+    // Published to 4 places
+    expectTolerantEquals(roundToPrecision(2 * getSprocketRadius(0.25 * inch, 16) / inch, 4), 1.2815);
 }
 ```
 
