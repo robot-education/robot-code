@@ -301,6 +301,7 @@ name = "robotFrame"         # a FeatureScript or a part set, as `fs release NAME
 bump = "minor"              # major, minor, or patch
 description = "Adds hubs"   # internal, as --description
 hard = false                # a hard release: version the frontend too, and tag it (not a FeatureScript's first)
+part_files = false          # a part set's, without its files for FRCDesignApp (as --no-part-files; see parts.md)
 ```
 
 A release from a file is soft by default (see [Soft and hard releases](#soft-and-hard-releases)): it makes the backend

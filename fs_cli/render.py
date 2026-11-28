@@ -284,30 +284,32 @@ def render_command(config: Config, args) -> int:
     check_inputs(refs, choices, args.each)
     if args.check_all:
         return _check_all(evaluator, refs)
-    work = []
-    for ref in refs:
-        found = every_combination(ref, choices) if args.all else combinations_for(ref, choices, args.each)
-        work.extend((ref, combination) for combination in found)
-    if len(work) > args.limit and not args.all:
-        raise RenderError(f"That's {len(work)} configurations; render at most {args.limit} at a time (--limit), or "
-                          "narrow it with --set (or render them all as a catalog, with --all)")
     if args.output:
         output = pathlib.Path(args.output)
     else:
         output = config.root / ".fs-render" / ("-".join(t.replace("/", "-") for t in args.targets) or "all")
-    output.mkdir(parents=True, exist_ok=True)
     views = [v.strip() for v in args.views.split(",") if v.strip()]
     for view in views:
         if view not in raster.VIEWS:
             raise RenderError(f"No view {view!r}: there are {', '.join(raster.VIEWS)}")
+    if args.all:
+        started_all = time.time()
+        index, failed = write_catalog(evaluator, refs, output, choices=choices, view=views[0], quality=args.quality,
+                                      glb=not args.no_glb, step=args.step)
+        count = len(index["configurations"])
+        print(f"Wrote {count} configuration{'s' if count != 1 else ''} and their index.json to "
+              f"{_display(config, output)}/ ({time.time() - started_all:.0f}s)")
+        return 1 if failed else 0
+    work = [(ref, combination) for ref in refs for combination in combinations_for(ref, choices, args.each)]
+    if len(work) > args.limit:
+        raise RenderError(f"That's {len(work)} configurations; render at most {args.limit} at a time (--limit), or "
+                          "narrow it with --set (or render them all as a catalog, with --all)")
+    output.mkdir(parents=True, exist_ok=True)
     entries = []
-    catalog: list[dict] = []
     failed = 0
-    started_all = time.time()
     for ref, combination in work:
         label = configuration_name(ref.studio, combination)
-        # A catalog's files are in SET/STUDIO/ (its URLs read as what they are); a page's beside it
-        stem = f"{ref.part_set}/{ref.studio.name}/{label}" if args.all else f"{ref.part_set}-{ref.studio.name}-{label}"
+        stem = f"{ref.part_set}-{ref.studio.name}-{label}"
         started = time.time()
         try:
             built = build(evaluator, ref, combination)
@@ -315,27 +317,12 @@ def render_command(config: Config, args) -> int:
             print(f"FAILED {error}")
             failed += 1
             continue
-        entry, files = write_configuration(built, ref, combination, output, stem, views=views, size=args.size,
-                                           quality=args.quality, glb=not args.no_glb, step=args.step,
-                                           thumbnails=APP_THUMBNAILS if args.all else None)
+        entry, _ = write_configuration(built, ref, combination, output, stem, views=views, size=args.size,
+                                       quality=args.quality, glb=not args.no_glb, step=args.step)
         part = entry["metadata"]["parts"][0] if entry["metadata"]["parts"] else {}
-        if args.all:
-            catalog.append({"partSet": ref.part_set, "studio": ref.studio.name, "configuration": combination,
-                            "name": part.get("name"), "partNumber": part.get("partNumber"), "files": files})
-            if len(catalog) % 100 == 0:
-                print(f"{len(catalog)} of {len(work)} ({time.time() - started_all:.0f}s)")
-            continue
         mass = f", {part['mass'] * 1000:.2f} g" if part.get("mass") else ""
         print(f"{ref.label} {label}: {part.get('name', '')}{mass} ({time.time() - started:.1f}s)")
         entries.append(entry)
-    if args.all:
-        index = {"inputs": {ref.label: [input.id for input in ref.studio.configured_inputs()] for ref in refs},
-                 "configurations": catalog}
-        with open(output / "index.json", "w", newline="", encoding="utf-8") as file:
-            file.write(json.dumps(index, indent=4) + "\n")
-        print(f"Wrote {len(catalog)} configuration{'s' if len(catalog) != 1 else ''} and their index.json to "
-              f"{_display(config, output)}/ ({time.time() - started_all:.0f}s)")
-        return 1 if failed else 0
     print(f"Wrote {len(entries)} configuration{'s' if len(entries) != 1 else ''} to {_display(config, output)}/")
     if entries and not args.no_page:
         title = args.title or _title(config, refs)
@@ -350,6 +337,42 @@ def render_command(config: Config, args) -> int:
         else:
             print(f"Wrote {_display(config, index)}")
     return 1 if failed else 0
+
+
+def write_catalog(evaluator, refs: list[StudioRef], output: pathlib.Path, *, choices: dict[str, str] | None = None,
+                  view: str = "iso", quality: float = 1.0, glb: bool = True, step: bool = False,
+                  log=print) -> tuple[dict, int]:
+    """Writes a catalog of every configuration of `refs` (with `choices`, every one with those) into `output`: each
+    configuration's files in SET/STUDIO/ (so their paths read as what they are), its thumbnails at `APP_THUMBNAILS`,
+    and an `index.json` of them (see docs/rendering.md#a-catalog-for-apps). Returns the index, and how many failed to
+    build, which it leaves out."""
+    import time
+
+    work = [(ref, combination) for ref in refs for combination in every_combination(ref, choices or {})]
+    output.mkdir(parents=True, exist_ok=True)
+    catalog: list[dict] = []
+    failed = 0
+    started = time.time()
+    for ref, combination in work:
+        stem = f"{ref.part_set}/{ref.studio.name}/{configuration_name(ref.studio, combination)}"
+        try:
+            built = build(evaluator, ref, combination)
+        except RenderError as error:
+            log(f"FAILED {error}")
+            failed += 1
+            continue
+        entry, files = write_configuration(built, ref, combination, output, stem, views=[view], quality=quality,
+                                           glb=glb, step=step, thumbnails=APP_THUMBNAILS)
+        part = entry["metadata"]["parts"][0] if entry["metadata"]["parts"] else {}
+        catalog.append({"partSet": ref.part_set, "studio": ref.studio.name, "configuration": combination,
+                        "name": part.get("name"), "partNumber": part.get("partNumber"), "files": files})
+        if len(catalog) % 100 == 0:
+            log(f"{len(catalog)} of {len(work)} ({time.time() - started:.0f}s)")
+    index = {"inputs": {ref.label: [input.id for input in ref.studio.configured_inputs()] for ref in refs},
+             "configurations": catalog}
+    with open(output / "index.json", "w", newline="", encoding="utf-8") as file:
+        file.write(json.dumps(index, indent=4) + "\n")
+    return index, failed
 
 
 def every_combination(ref: StudioRef, choices: dict[str, str]) -> list[dict[str, str]]:

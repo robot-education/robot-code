@@ -96,6 +96,9 @@ A configuration is keyed by its input and option ids, as the Part Studio's confi
 inserts it with (see `featurescripts/fasteners/fastenerTables.py`), so an app finds a configuration's thumbnail, model,
 or STEP file without asking Onshape. Its inputs are those shown with its choices (a hidden input is left out).
 
+A part set's release renders its catalog (without glTF) and uploads it for FRCDesignApp (see
+[parts.md](parts.md#files-for-frcdesignapp)).
+
 Every part set's 2,098 configurations take about seven minutes and 170 MB (thumbnails, 70 MB of glTF, 77 of STEP,
 and 10 of metadata); a configuration that fails to build fails the command, so a catalog is never missing one quietly.
 The images are the evaluator's builds, not Onshape's: the tests hold them to the tables and vendors' STEP files.

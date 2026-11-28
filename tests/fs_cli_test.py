@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from fs_cli import cli, workspace
+from fs_cli import cli, part_files, parts, workspace
 from fs_cli.config import Role
 from fs_cli.configured_studios import Built, Diagnosis
 from fs_cli.frontend import FrontendTab
@@ -1340,6 +1340,37 @@ EXPORTS = {"parts.gen.json": '{"studios": {"screw": {"feature": "partScrew", "ma
 PART_MAKER = "FeatureScript 1;\nexport const partScrew = defineFeature(function(context, id, definition) {});\n"
 
 
+class FakeBucket:
+    """The parts bucket, holding what's put in it, in order."""
+
+    name = "parts-bucket"
+
+    def __init__(self):
+        self.objects: dict[str, tuple[bytes, str]] = {}
+
+    def exists(self, key: str) -> bool:
+        return key in self.objects
+
+    def put(self, key: str, body: bytes, content_type: str) -> None:
+        self.objects[key] = (body, content_type)
+
+
+@pytest.fixture(autouse=True)
+def bucket(monkeypatch) -> FakeBucket:
+    """Part set releases upload to this, and render a stand-in catalog: the real one is tested in fs_render_test."""
+    fake = FakeBucket()
+    monkeypatch.setattr(parts, "parts_bucket", lambda: fake)
+
+    def render(workspace, plan, folder, log):
+        (folder / "parts" / "screw").mkdir(parents=True)
+        (folder / "parts" / "screw" / "default.300x300.png").write_bytes(b"png")
+        (folder / "index.json").write_text('{"configurations": []}\n')
+        log("Rendered 1 configurations")
+
+    monkeypatch.setattr(parts, "render_part_files", render)
+    return fake
+
+
 def part_set(repo: pathlib.Path, onshape: FakeOnshape, frontend: bool = True) -> str:
     with_part_set(repo, frontend)
     element_id = onshape.add("partMaker.fs", PART_MAKER, folders=("Parts",), features=["Screw"])
@@ -1467,14 +1498,19 @@ def test_a_part_set_is_released_into_its_frontend_document(repo, onshape, capsys
         "elements": {"screw": onshape.part_studios[(PART_FRONTEND, "lw")]["Screw"]},
     }
     out = capsys.readouterr().out
-    assert "  3. Build Screw in the frontend document (parts-frontend), and write its manifest there" in out
+    assert "  1. Render every configuration offline, for FRCDesignApp" in out
+    assert "  4. Build Screw in the frontend document (parts-frontend)" in out
+    assert "  5. Upload its files to parts-bucket/parts/v0.1.0/, and write its manifest there, naming them" in out
     assert "Create version Parts - v0.1.0 in the frontend document" not in out
     assert "front" not in onshape.versions_by_document
-    # Its manifest beside its Part Studios, naming each by its tab there
+    # Its manifest beside its Part Studios, naming each by its tab there, and where its files are
     [(name, data)] = onshape.files[(PART_FRONTEND, "lw")].values()
     assert name == "parts.parts.json"
     screw = onshape.part_studios[(PART_FRONTEND, "lw")]["Screw"]
-    assert json.loads(data) == {"studios": {"screw": {"feature": "partScrew", "mateConnector": "mc", "elementId": screw}}}
+    assert json.loads(data) == {
+        "studios": {"screw": {"feature": "partScrew", "mateConnector": "mc", "elementId": screw}},
+        "partFiles": "parts/v0.1.0",
+    }
     # Indented, to read in Onshape
     assert data.startswith(b'{\n    "studios": {\n')
 
@@ -1482,6 +1518,46 @@ def test_a_part_set_is_released_into_its_frontend_document(repo, onshape, capsys
     assert run(onshape, "release", "parts", "--minor", "-y") == 0
     assert [version.name for version in onshape.versions_by_document["back"]] == ["Parts - v0.1.0", "Parts - v0.2.0"]
     assert PART_FRONTEND not in onshape.versions_by_document
+
+
+def test_a_part_set_release_uploads_its_files_for_frcdesignapp(repo, onshape, bucket):
+    part_set(repo, onshape)
+
+    assert run(onshape, "release", "parts", "--minor", "-y") == 0
+    assert bucket.objects["parts/v0.1.0/parts/screw/default.300x300.png"] == (b"png", "image/png")
+    # Its index last, so a folder holding one is whole
+    assert list(bucket.objects)[-1] == "parts/v0.1.0/index.json"
+
+
+def test_a_part_set_release_never_overwrites_its_files(repo, onshape, bucket, capsys):
+    part_set(repo, onshape)
+    bucket.put("parts/v0.1.0/index.json", b"{}", "application/json")
+
+    assert run(onshape, "release", "parts", "--minor", "-y") == 2
+    assert "already holds parts-bucket/parts/v0.1.0/" in capsys.readouterr().err
+    assert onshape.versions_by_document == {}
+
+
+def test_a_part_set_is_released_without_its_files(repo, onshape, bucket, capsys):
+    part_set(repo, onshape)
+
+    assert run(onshape, "release", "parts", "--minor", "--no-part-files", "-y") == 0
+    assert bucket.objects == {}
+    [(_, data)] = onshape.files[(PART_FRONTEND, "lw")].values()
+    assert "partFiles" not in json.loads(data)
+    assert "(no files for FRCDesignApp)" in capsys.readouterr().out
+
+
+def test_a_part_set_release_needs_the_parts_buckets_credentials(repo, onshape, monkeypatch, capsys):
+    monkeypatch.setattr(parts, "parts_bucket", part_files.parts_bucket)
+    for name in ("R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    part_set(repo, onshape)
+
+    assert run(onshape, "release", "parts", "--minor", "-y") == 2
+    err = capsys.readouterr().err
+    assert "R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY" in err and "--no-part-files" in err
+    assert onshape.versions_by_document == {}
 
 
 def test_a_hard_part_set_release_versions_its_frontend_and_tags_it(repo, onshape, capsys):
@@ -1516,7 +1592,7 @@ def test_a_soft_part_set_release_is_published_later(repo, onshape, capsys):
     assert tags(repo) == ["others/v0.1.0", "parts/v0.1.0"]
 
 
-def test_a_part_set_is_released_to_a_library_to_try_it(repo, onshape, capsys):
+def test_a_part_set_is_released_to_a_library_to_try_it(repo, onshape, bucket, capsys):
     part_set(repo, onshape)
     with_library(repo)
 
@@ -1527,12 +1603,19 @@ def test_a_part_set_is_released_to_a_library_to_try_it(repo, onshape, capsys):
     [version] = onshape.versions_by_document[LIBRARY]
     assert version.name == "Parts test - no branch"
     assert list(onshape.part_studios[(LIBRARY, "lw")]) == ["Screw"]
-    [(name, _)] = onshape.files[(LIBRARY, "lw")].values()
+    [(name, data)] = onshape.files[(LIBRARY, "lw")].values()
     assert name == "parts.parts.json"
+    # Its files in a folder of their own, named for the branch and commit
+    assert json.loads(data)["partFiles"] == "test/parts/no-branch"
+    assert "test/parts/no-branch/index.json" in bucket.objects
     # Nothing recorded, released, or in the frontend
     assert not local(repo, "Parts/partTables.studios.json").exists()
     assert PART_FRONTEND not in onshape.versions_by_document
     assert "Record where" not in capsys.readouterr().out
+
+    # Again from the same commit, its files are those already there
+    assert run(onshape, "release", "parts", "--to", "library", "-y") == 0
+    assert "Using the files already uploaded to parts-bucket/test/parts/no-branch/" in capsys.readouterr().out
 
     assert run(onshape, "release", "parts", "--to", "library", "--minor", "-y") == 2
     assert "takes no --major, --minor, or --patch" in capsys.readouterr().err
@@ -2346,6 +2429,8 @@ def test_releases_lists_and_checks_release_files(repo, onshape, capsys):
         ('name = "robotFrame"\nversion = "1"\n', "unknown keys: version"),
         ('name = "parts"\nhard = "yes"\n', "hard is true or false"),
         ('name = "parts"\npublish = true\n', "unknown keys: publish"),
+        ('name = "parts"\npart_files = "no"\n', "part_files is true or false"),
+        ('name = "robotFrame"\npart_files = false\n', "part_files is a part set's"),
     ]:
         (repo / "releases" / "frame.toml").write_text(contents)
         assert run(onshape, "releases") == 2

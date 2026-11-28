@@ -44,6 +44,7 @@ uv run fs release fasteners --minor               # a soft release to its fronte
 uv run fs release fasteners --minor --hard        # a hard release: also version the frontend
 uv run fs publish fasteners                       # version the frontend for its soft release, once checked
 uv run fs release fasteners --to library          # a test release, to a library (any branch)
+uv run fs release fasteners --minor --no-part-files   # without its files for FRCDesignApp
 uv run fs configuration <url>                     # print a Part Studio's configuration as Onshape stores it
 uv run fs features <url>                          # print its features as Onshape stores them, namespaces and all
 ```
@@ -102,13 +103,17 @@ uv run fs release fasteners --minor -d "Added zinc screws"
 
 A release, as `fs release` makes a FeatureScript's (see [Releasing](fs-cli.md#releasing)):
 
+0. Renders every configuration offline, as `fs render --all --step` does, into a scratch folder: its files for
+   FRCDesignApp (see [Files for FRCDesignApp](#files-for-frcdesignapp)). A configuration that fails to build, or a
+   record of the manifest with no configuration rendered, stops it here, before anything's written to Onshape.
 1. Pushes the set's Feature Studio, and what it imports, as it is in the repo over Onshape's, deleting nothing.
 2. Creates a version named e.g. `Fasteners - v1.2.0` in the backend document.
 3. Points its frontend document's Feature Studio of the same name (`fasteners.fs`) at that version, creating it if
    needed: a small generated studio re-exporting the backend's, as the FeatureScripts' frontend's are.
-4. Builds each Part Studio in the frontend document, by its tab's name (`Screw`), from that studio as just pushed, and
-   writes the set's manifest beside them as a file tab, `fasteners.parts.json`: the definition's manifest export with
-   each studio's tab there (`elementId`) in place of where it was last released. A studio whose feature makes a mate
+4. Builds each Part Studio in the frontend document, by its tab's name (`Screw`), from that studio as just pushed,
+   uploads the files rendered in step 0 to the parts bucket, and only then writes the set's manifest beside them as a
+   file tab, `fasteners.parts.json`: the definition's manifest export with each studio's tab there (`elementId`) in
+   place of where it was last released, and the folder its files are in (`partFiles`). A studio whose feature makes a mate
    connector names the id it gives it (`mateConnector`, from `ConfiguredStudio.mate_connector`), and others on its
    top and bottom where it has them (`topMateConnector` and `bottomMateConnector`, from `top_mate_connector` and
    `bottom_mate_connector`). A record naming one of these stands for its own configuration where it differs (a radial
@@ -138,11 +143,45 @@ itself, and Auto Assembly reads the catalog the library stored from it, so a rel
 ### Test releases
 
 `--to DOC` makes a test release, to a library document instead (see [Documents](fs-cli.md#documents)), from any
-branch: to load a set into a local FRCDesignApp, say, before releasing it. It does steps 1 to 4 there, then always
+branch: to load a set into a local FRCDesignApp, say, before releasing it. It does steps 0 to 4 there, then always
 versions it, so FRCDesignApp
 can load it; the versions are named for the branch and commit (`Fasteners test - my-branch 1a2b3c4`), not numbered, and
 nothing is recorded, marked released, or tagged: the frontend document and the next release's number are untouched.
 Versions can't be deleted, so each try leaves one in the backend document and one in the library.
+
+Its files are in a folder named for the branch and commit too (`test/fasteners/my-branch-1a2b3c4`); a second test
+release of the same commit uses the files already there.
+
+## Files for FRCDesignApp
+
+FRCDesignApp shows a generated part's thumbnails, and downloads its STEP file, from files robot-code renders offline,
+rather than asking Onshape to render or export each configuration. A release uploads them to the parts bucket (an R2
+bucket), in a folder of its own that's never changed once written, and names it in the manifest (`partFiles`).
+FRCDesignApp copies them when it loads that version, so what it shows is always the release it loaded.
+
+```
+<set>/v<version>/index.json                          fasteners/v1.2.0/index.json
+<set>/v<version>/<set>/<studio>/<choices>.300x300.png
+<set>/v<version>/<set>/<studio>/<choices>.70x40.png
+<set>/v<version>/<set>/<studio>/<choices>.step
+<set>/v<version>/<set>/<studio>/<choices>.json       metadata
+test/<set>/<branch>-<commit>/...                     test releases
+```
+
+`index.json` is the catalog's (see [rendering.md](rendering.md#a-catalog-for-apps)): an entry per configuration, with
+its `studio` (the manifest's key under `studios`), its `configuration` (input id to option id, as the Part Studio's
+configuration has them), and its `files`. The release checks it lists every configuration the manifest's records list,
+with the same values; FRCDesignApp derives its own key for each from those, so robot-code never computes one. The
+index is uploaded last, so a folder holding one is whole. A release refuses to upload to a folder already there.
+
+The bucket and its credentials come from the environment, as the Onshape keys do: `R2_ENDPOINT`
+(`https://<account id>.r2.cloudflarestorage.com`), `R2_BUCKET`, and an R2 token's `R2_ACCESS_KEY_ID` and
+`R2_SECRET_ACCESS_KEY`, which should be able to write only to that bucket. The Onshape workflow has them as secrets.
+Without them, a release stops before anything's written.
+
+`--no-part-files` (`part_files = false` in a release file) releases without them, and leaves `partFiles` out of the
+manifest, so FRCDesignApp renders and exports the set through Onshape, as for a hand-modeled part. Use it for a set
+using something the evaluator doesn't model yet.
 
 `fs release` refuses a part set's FeatureScript by name (`fs release fasteners.fs`): name the part set, which releases
 it with its Part Studios.

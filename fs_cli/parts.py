@@ -9,7 +9,9 @@ the same, but it's built and released with its Part Studios:
   (`<set>.parts.json`), records where they are beside their definition (`<definition>.studios.json`), and writes the
   definition's exports again. That's a soft release; a hard one (`--hard`) also versions the frontend and tags the
   release in git, as `fs publish` does for a soft one later. With `--to`, it does the same to a library document, a
-  test release, and versions it, but numbers, records, and tags nothing.
+  test release, and versions it, but numbers, records, and tags nothing. Either way, unless `--no-part-files`, it
+  first renders every configuration offline, and uploads them to the parts bucket for FRCDesignApp before writing the
+  manifest, which names where they are (`fs_cli.part_files`).
 
 See docs/parts.md.
 """
@@ -21,6 +23,7 @@ import json
 import pathlib
 import re
 import runpy
+import tempfile
 from collections.abc import Callable
 
 from fs_cli.config import Document, PartSet, Role
@@ -31,6 +34,18 @@ from fs_cli.configured_studios import (
     Diagnosis,
     configured_studios,
     write_locations,
+)
+from fs_cli.branches import branch_name
+from fs_cli.git import head_commit
+from fs_cli.part_files import (
+    PART_FILES_KEY,
+    Bucket,
+    PartFilesError,
+    parts_bucket,
+    release_prefix,
+    test_prefix,
+    upload,
+    uploaded,
 )
 from fs_cli.release import check_release_document, find_frontend_studio, test_version_name, version_backend
 from fs_cli.remote import Remote, RemoteStudio
@@ -201,6 +216,20 @@ RELEASED_MANIFEST_SUFFIX = ".parts.json"
 
 
 @dataclasses.dataclass
+class PartFilesPlan:
+    """Where a release's files for FRCDesignApp go: `prefix` in `bucket`. `reuse`: a test release of a commit already
+    uploaded, whose files are those it would upload again."""
+
+    bucket: Bucket
+    prefix: str
+    reuse: bool = False
+
+    @property
+    def label(self) -> str:
+        return f"{self.bucket.name}/{self.prefix}/"
+
+
+@dataclasses.dataclass
 class PartReleasePlan:
     """A release of a part set: to its frontend document, numbered (`released`), or to a library, to try it out.
 
@@ -218,6 +247,8 @@ class PartReleasePlan:
     document: Document
     target: InstancePath
     version_name: str
+    # None with --no-part-files: FRCDesignApp then renders the set through Onshape
+    part_files: PartFilesPlan | None = None
 
     @property
     def label(self) -> str:
@@ -235,15 +266,25 @@ def frontend_of(part_set: PartSet) -> Document:
 
 
 def plan_part_release(
-    workspace: Workspace, part_set: PartSet, bump: VersionType | None, document: Document
+    workspace: Workspace,
+    part_set: PartSet,
+    bump: VersionType | None,
+    document: Document,
+    part_files: bool = True,
+    bucket: Bucket | None = None,
 ) -> PartReleasePlan:
+    """`bucket`: the parts bucket, by default reached with the credentials in the environment."""
     check_release_document(document, bump)
     definitions = part_set_definitions(workspace, part_set)
     studio = feature_studio(workspace, part_set, [each for _, studios in definitions for each in studios])
     target = workspace.instance_of(document)
     if document.role is Role.LIBRARY:
         name = test_version_name(workspace, part_set.title)
-        return PartReleasePlan(part_set, studio, definitions, None, None, document, target, name)
+        files = None
+        if part_files:
+            prefix = test_prefix(part_set.name, branch_name(workspace.config), head_commit(workspace.config.root))
+            files = plan_part_files(bucket, prefix, test=True)
+        return PartReleasePlan(part_set, studio, definitions, None, None, document, target, name, files)
     # Numbered by the backend's versions, as the frontend has only its hard releases'
     previous = latest_release(part_set.title, workspace.remote.versions(workspace.instance))
     try:
@@ -251,12 +292,28 @@ def plan_part_release(
     except ValueError as error:
         raise UsageError(str(error)) from error
     released = ReleasedVersion(part_set.title, version)
-    return PartReleasePlan(part_set, studio, definitions, previous, released, document, target, released.name)
+    files = plan_part_files(bucket, release_prefix(part_set.name, str(version)), test=False) if part_files else None
+    return PartReleasePlan(part_set, studio, definitions, previous, released, document, target, released.name, files)
 
 
-def released_manifests(definition: pathlib.Path, built: dict[str, Built]) -> dict[str, bytes]:
+def plan_part_files(bucket: Bucket | None, prefix: str, test: bool) -> PartFilesPlan:
+    """Refuses a release whose folder is already there: a release's files never change once uploaded."""
+    try:
+        bucket = bucket or parts_bucket()
+        there = uploaded(bucket, prefix)
+    except PartFilesError as error:
+        raise UsageError(str(error)) from error
+    if there and not test:
+        raise UsageError(f"The parts bucket already holds {bucket.name}/{prefix}/, and a release's files never change")
+    return PartFilesPlan(bucket, prefix, reuse=there)
+
+
+def released_manifests(
+    definition: pathlib.Path, built: dict[str, Built], part_files: str | None = None
+) -> dict[str, bytes]:
     """A definition's manifests as released beside its Part Studios: each studio with its tab in that document
-    (`elementId`), in place of where it was last released (`location`). By the name of the tab each is uploaded to."""
+    (`elementId`), in place of where it was last released (`location`), and with `part_files`, the folder in the parts
+    bucket holding the release's files (`partFiles`). By the name of the tab each is uploaded to."""
     exports = runpy.run_path(str(definition)).get("EXPORTS", {})
     manifests = {}
     for name, text in exports.items():
@@ -266,6 +323,8 @@ def released_manifests(definition: pathlib.Path, built: dict[str, Built]) -> dic
         for key, studio in manifest.get("studios", {}).items():
             studio.pop("location", None)
             studio["elementId"] = built[key].element_id
+        if part_files is not None:
+            manifest[PART_FILES_KEY] = part_files
         # Indented, for people reading it in Onshape
         manifests[name.removesuffix(MANIFEST_SUFFIX) + RELEASED_MANIFEST_SUFFIX] = (
             json.dumps(manifest, indent=4) + "\n"
@@ -276,6 +335,51 @@ def released_manifests(definition: pathlib.Path, built: dict[str, Built]) -> dic
 def run_part_release(
     workspace: Workspace, plan: PartReleasePlan, description: str, hard: bool, log: Callable[[str], None] = print
 ) -> None:
+    with tempfile.TemporaryDirectory(prefix="fs-part-files-") as folder:
+        _run_part_release(workspace, plan, description, hard, pathlib.Path(folder), log)
+
+
+def render_part_files(workspace: Workspace, plan: PartReleasePlan, folder: pathlib.Path, log: Callable[[str], None]):
+    """Renders the set's catalog into `folder`, offline, checking it holds every configuration its manifests' records
+    name: FRCDesignApp finds a configuration's files by its record's values."""
+    from fs_cli.render import RenderError, geometry_evaluator, part_set_studios, write_catalog
+
+    log(f"Rendering every configuration of {plan.part_set.name} for FRCDesignApp...")
+    config = workspace.config
+    try:
+        index, failed = write_catalog(geometry_evaluator(config), part_set_studios(config, plan.part_set.name), folder,
+                                      glb=False, step=True, log=log)
+    except RenderError as error:
+        raise UsageError(f"{error} (--no-part-files releases without FRCDesignApp's files)") from error
+    if failed:
+        raise UsageError(f"{failed} configurations of {plan.part_set.name} failed to build offline: fix them, or "
+                         "release with --no-part-files, and FRCDesignApp renders the set through Onshape")
+    rendered = {(entry["studio"], tuple(sorted(entry["configuration"].items()))) for entry in index["configurations"]}
+    for definition, _ in plan.definitions:
+        for name, text in runpy.run_path(str(definition)).get("EXPORTS", {}).items():
+            if not name.endswith(MANIFEST_SUFFIX):
+                continue
+            for key, studio in json.loads(text).get("studios", {}).items():
+                missing = [record["values"] for record in studio.get("records", [])
+                           if (key, tuple(sorted(record["values"].items()))) not in rendered]
+                if missing:
+                    raise UsageError(f"{len(missing)} of {key}'s records have no configuration rendered offline, like "
+                                     f"{missing[0]}: FRCDesignApp couldn't find their files")
+    log(f"Rendered {len(index['configurations'])} configurations")
+
+
+def _run_part_release(
+    workspace: Workspace,
+    plan: PartReleasePlan,
+    description: str,
+    hard: bool,
+    folder: pathlib.Path,
+    log: Callable[[str], None],
+) -> None:
+    # Offline first, so a configuration the evaluator can't build stops it before anything's versioned
+    files = plan.part_files
+    if files is not None and not files.reuse:
+        render_part_files(workspace, plan, folder, log)
     remote = workspace.remote_for(plan.document)
     assert plan.studio.remote
     name = plan.studio.remote.name
@@ -291,8 +395,19 @@ def run_part_release(
     built = {
         definition: build_studios(remote, plan.target, studios, pushed, log) for definition, studios in plan.definitions
     }
+    # Before the manifest naming them, so a manifest never names files that aren't there
+    if files is not None:
+        if files.reuse:
+            log(f"Using the files already uploaded to {files.label}")
+        else:
+            log(f"Uploading its files for FRCDesignApp to {files.label}...")
+            try:
+                count = upload(files.bucket, folder, files.prefix, log)
+            except PartFilesError as error:
+                raise UsageError(str(error)) from error
+            log(f"Uploaded {count} files")
     for definition, studios in built.items():
-        for tab, manifest in released_manifests(definition, studios).items():
+        for tab, manifest in released_manifests(definition, studios, files and files.prefix).items():
             log(f"Writing {tab} in the {plan.label}...")
             remote.put_file(plan.target, tab, manifest, "application/json")
 

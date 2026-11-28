@@ -7,6 +7,7 @@ A branch asks for a release by adding a file to `releases/` (see docs/fs-cli.md#
     bump = "minor"              # major, minor, or patch
     description = "Adds hubs"   # internal, as `--description`
     hard = false                # a hard release: version the frontend too, and tag it (not a FeatureScript's first)
+    part_files = false          # a part set's, without its files for FRCDesignApp (as --no-part-files)
 
 `fs releases --run`, on main once it's what origin has, runs each (to its frontend document), deletes its file, and
 commits what the releases recorded. Each is a soft release unless it's `hard`: its frontend isn't versioned until
@@ -26,7 +27,7 @@ from fs_cli.state import load_released, load_studio_files
 from fs_cli.versions import VersionType
 
 RELEASES_FOLDER = "releases"
-_KEYS = {"name", "bump", "description", "hard"}
+_KEYS = {"name", "bump", "description", "hard", "part_files"}
 
 
 class ReleaseFileError(Exception):
@@ -42,6 +43,8 @@ class ReleaseFile:
     description: str
     # A hard release, which versions the frontend too; soft otherwise
     hard: bool = False
+    # A part set's files for FRCDesignApp, uploaded unless false (see fs_cli/part_files.py)
+    part_files: bool = True
     # The commit that added it, so a file of the same name asking for a later release isn't taken for this one
     added: str | None = None
 
@@ -98,6 +101,11 @@ def load(config: Config, path: pathlib.Path) -> ReleaseFile:
     hard = data.get("hard", False)
     if not isinstance(hard, bool):
         raise ReleaseFileError(f"{where}: hard is true or false.")
+    part_files = data.get("part_files", True)
+    if not isinstance(part_files, bool):
+        raise ReleaseFileError(f"{where}: part_files is true or false.")
+    if not part_files and part_set is None:
+        raise ReleaseFileError(f"{where}: part_files is a part set's, and {name} isn't one.")
     if part_set is not None:
         if part_set.frontend is None:
             raise ReleaseFileError(f"{where}: the {name} part set has no frontend document ([tool.fs.parts.{name}] frontend).")
@@ -112,5 +120,6 @@ def load(config: Config, path: pathlib.Path) -> ReleaseFile:
         VersionType(bump) if bump is not None else None,
         str(data.get("description", "")),
         hard,
+        part_files,
         added_in(config.root, path),
     )

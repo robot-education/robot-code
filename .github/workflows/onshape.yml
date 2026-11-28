@@ -1,6 +1,7 @@
 # Makes the releases main asks for in releases/: each pushes what it releases over Onshape's, as it is on main, then
 # versions it (see docs/fs-cli.md#branches). Spends the API allocation of the account whose keys are in the
-# ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY secrets.
+# ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY secrets. A part set's release also uploads its files for FRCDesignApp to
+# the parts bucket, with the R2_* secrets: an R2 token that can write only to that bucket (see docs/parts.md).
 name: Onshape
 
 on:
@@ -23,6 +24,10 @@ jobs:
     env:
       API_ACCESS_KEY: ${{ secrets.ONSHAPE_ACCESS_KEY }}
       API_SECRET_KEY: ${{ secrets.ONSHAPE_SECRET_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       FS_BRANCH: main
     steps:
       - uses: actions/checkout@v4

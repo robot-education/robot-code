@@ -503,6 +503,12 @@ def make_parser() -> argparse.ArgumentParser:
         "and tag it in git (not a FeatureScript's first release, whose examples need making)",
     )
     release.add_argument(
+        "--no-part-files",
+        action="store_true",
+        help="a part set's release without its files for FRCDesignApp (rendered offline and uploaded to the parts "
+        "bucket), so the app renders it through Onshape: for a set using what the evaluator doesn't model yet",
+    )
+    release.add_argument(
         "-y", "--yes", action="store_true", help="don't ask to confirm"
     )
     no_push_tags(release)
@@ -712,6 +718,7 @@ def run_releases(workspace: Workspace, args: argparse.Namespace) -> int:
                 bump=file.bump,
                 description=file.described,
                 hard=file.hard,
+                no_part_files=not file.part_files,
                 yes=True,
                 dry_run=args.dry_run,
                 no_push_tags=args.no_push_tags,
@@ -1418,7 +1425,7 @@ def release(workspace: Workspace, args: argparse.Namespace) -> int:
 def release_part_set(workspace: Workspace, part_set: PartSet, document: Document, args: argparse.Namespace) -> int:
     from fs_cli.parts import plan_part_release, run_part_release
 
-    plan = plan_part_release(workspace, part_set, args.bump, document)
+    plan = plan_part_release(workspace, part_set, args.bump, document, not getattr(args, "no_part_files", False))
     kind = _release_kind(plan.released, args.hard)
     if plan.released:
         previous = plan.previous.name if plan.previous else "none"
@@ -1426,11 +1433,22 @@ def release_part_set(workspace: Workspace, part_set: PartSet, document: Document
     else:
         print(f"{kind} of the {part_set.name} part set to {document.name} as {plan.version_name}")
     tabs = ", ".join(studio.tab_name for _, studios in plan.definitions for studio in studios)
-    steps = [
+    files = plan.part_files
+    steps = []
+    if files is not None and not files.reuse:
+        steps.append("Render every configuration offline, for FRCDesignApp")
+    steps += [
         f"Create version {plan.version_name} in the backend document",
         f"Point {plan.studio.name} in the {plan.label} at that version",
-        f"Build {tabs} in the {plan.label}, and write its manifest there",
     ]
+    if files is None:
+        steps.append(f"Build {tabs} in the {plan.label}, and write its manifest there (no files for FRCDesignApp)")
+    else:
+        steps.append(f"Build {tabs} in the {plan.label}")
+        steps.append(
+            (f"Use the files already uploaded to {files.label}" if files.reuse else f"Upload its files to {files.label}")
+            + ", and write its manifest there, naming them"
+        )
     if plan.released is not None:
         steps.append(
             "Record where its Part Studios are beside "
