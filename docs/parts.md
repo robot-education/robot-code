@@ -27,7 +27,7 @@ own; a set without one yet (bearings, so far) can be built and released to a lib
 share a folder, its Feature Studio and its tables, each configuring its own Part Studios for its own frontend: FRC's
 fasteners and FTC's (`ftcFasteners`, released into ConfigLib's fasteners document) build the same features, each
 offering its own sizes. A set can also take some of a folder's studios: the retainers (`retainers` and
-`ftcRetainers`) are the fasteners' Retainer studio alone, released into the shafts documents. Each then names its
+`ftcRetainers`) are the fasteners' Retention ring studio alone, released into the shafts documents. Each then names its
 definition, since a set otherwise takes every definition in its folder:
 
 ```toml
