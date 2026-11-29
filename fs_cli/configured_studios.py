@@ -709,7 +709,10 @@ def build(
                     "already; delete or rename it."
                 )
             with step(f"rename the tab {found['name']}"):
-                metadata.rename_element(api, ElementPath.from_path(workspace, element_id), studio.tab_name)
+                try:
+                    metadata.rename_element(api, ElementPath.from_path(workspace, element_id), studio.tab_name)
+                except ValueError as error:
+                    raise ConfigureError(f"Couldn't rename {found['name']} to {studio.tab_name}: {error}") from error
             renamed_from = found["name"]
     created = found is None
     part_studio = ElementPath.from_path(workspace, element_id)
