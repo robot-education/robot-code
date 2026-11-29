@@ -60,10 +60,6 @@ November 2026, on a link-shared one too):
 | `GET /partstudios/d/{did}/{wvm}/{wvmid}/e/{eid}/boundingboxes` | No (401) | |
 | `GET /parts/d/{did}/{wvm}/{wvmid}/e/{eid}` | No (401) | |
 
-An anonymous read answers what anyone with the link may do, which may not be what the keys may: a rename's anonymous
-metadata read of a Part Studio in a link-shared document showed no editable Name (observed November 2026, cause
-unconfirmed), so `metadata.rename_element` reads it again signed when it does.
-
 `make_key_api(prefix=..., base_url=..., anonymous=False)` makes an `Api` of other keys (an Onshape Enterprise's,
 from `<prefix>_API_ACCESS_KEY` and `<prefix>_API_SECRET_KEY`) on their own domain, which signs every request (but
 those with `fallback=False`): an Enterprise's documents usually aren't shared, so anonymous requests about them would

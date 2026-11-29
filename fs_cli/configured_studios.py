@@ -243,9 +243,10 @@ class ConfiguredStudio:
         return {input.id: input.default_option for input in self.configured_inputs()}
 
     def manifest(self) -> dict:
-        """The studio as FRCDesign reads it: its feature and the id the feature gives its mate connector. FRCDesign reads
-        its configuration from the tab itself."""
+        """The studio as FRCDesign reads it: the name it shows, its feature, and the id the feature gives its mate
+        connector. FRCDesign reads its configuration from the tab itself."""
         return {
+            "name": self.tab_name,
             "feature": self.feature,
             **({"mateConnector": self.mate_connector} if self.mate_connector else {}),
             **({"topMateConnector": self.top_mate_connector} if self.top_mate_connector else {}),
@@ -625,13 +626,14 @@ class Built:
         element_id: Its tab, which keeps its id from build to build.
         created: Whether `build` made the tab.
         status: Its feature's state in the default configuration, as Onshape reports it: OK, INFO, WARNING or ERROR.
-        renamed_from: The tab's name before `build` gave it the studio's, where they differed.
+        tab_name: The tab's name in Onshape, which a build leaves as it finds it: where it isn't the studio's, the
+            manifest's name is what FRCDesign shows.
     """
 
     element_id: str
     created: bool
     status: str
-    renamed_from: str | None = None
+    tab_name: str = ""
 
 
 def _check_configuration(studio: ConfiguredStudio, written: dict) -> None:
@@ -672,11 +674,11 @@ def build(
         api: An onshape_api Api.
         workspace: The document's InstancePath, a workspace.
         feature_studio_microversion: The Feature Studio's microversion, which the feature is inserted at.
-        element_id: The tab it was built in before, found first, and renamed to `studio.tab_name` if that changed.
+        element_id: The tab it was built in before, found first, whatever it's named now.
         by_name: Whether a tab named `studio.tab_name` is it, where `element_id` names none: how test builds find
             theirs, which nothing records.
     """
-    from onshape_api.endpoints import documents, elements, metadata, part_studios
+    from onshape_api.endpoints import documents, elements, part_studios
     from onshape_api.exceptions import ApiError
     from onshape_api.paths.paths import ElementPath
     from onshape_api.types import ElementType
@@ -696,24 +698,11 @@ def build(
     found = next((element for element in part_studio_tabs if element["id"] == element_id), None)
     if found is None and by_name and named:
         found = named[0]
-    renamed_from = None
     if found is None:
         with step("create the tab"):
             element_id = part_studios.create_part_studio(api, workspace, studio.tab_name)["id"]
     else:
         element_id = found["id"]
-        if found["name"] != studio.tab_name:
-            if named:
-                raise ConfigureError(
-                    f"{found['name']} is renamed {studio.tab_name}, but the document has a Part Studio named that "
-                    "already; delete or rename it."
-                )
-            with step(f"rename the tab {found['name']}"):
-                try:
-                    metadata.rename_element(api, ElementPath.from_path(workspace, element_id), studio.tab_name)
-                except ValueError as error:
-                    raise ConfigureError(f"Couldn't rename {found['name']} to {studio.tab_name}: {error}") from error
-            renamed_from = found["name"]
     created = found is None
     part_studio = ElementPath.from_path(workspace, element_id)
 
@@ -763,7 +752,7 @@ def build(
             feature_list["sourceMicroversion"],
         )
     status = response.get("featureState", {}).get("featureStatus", "OK")
-    return Built(element_id, created, status, renamed_from)
+    return Built(element_id, created, status, studio.tab_name if found is None else found["name"])
 
 
 # Read again while a feature just inserted isn't listed yet (unverified Onshape behavior, inferred from a 404 naming the
