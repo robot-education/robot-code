@@ -12,7 +12,7 @@ this repo is kept read-only so the links in released FeatureScripts keep working
 | `pyproject.toml`, `uv.lock`, `fs-studios.json`, `releases/`             | the repo root                                    |
 | `README.md`, `AGENTS.md`                                                | `fs/README.md`, `fs/AGENTS.md`                   |
 
-Releases run from FRCDesignApp's `cert` branch, and its release tags (`fasteners/v1.0.0` and the rest) are there too.
+Releases run from FRCDesignApp: soft when they merge to its `cert`, hard when they reach its `main`.
 
 The Robot Manager Onshape app lived here before the FeatureScripts; its final state is preserved at the
 [`robot-manager-final`](https://github.com/robot-education/robot-code/tree/robot-manager-final) tag.
