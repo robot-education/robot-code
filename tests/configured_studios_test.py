@@ -407,6 +407,8 @@ class FakeApi:
         if path.endswith("/elements"):
             return [{"id": id, "name": name} for id, (name, _) in self.tabs.items()]
         element_id = path.split("/e/")[1].split("/")[0]
+        if path.startswith("/metadata/"):
+            return {"properties": [{"name": "Name", "propertyId": "name", "value": self.tabs[element_id][0]}]}
         return {"features": self.tabs[element_id][1], "sourceMicroversion": f"mv{len(self.requests)}"}
 
     def post(self, path, body="", **kwargs):
@@ -416,6 +418,11 @@ class FakeApi:
             return {"id": "new"}
         if path.endswith("/configuration"):
             return body
+        if path.startswith("/metadata/"):
+            element_id = path.split("/e/")[1]
+            [name] = [each["value"] for each in body["properties"] if each["propertyId"] == "name"]
+            self.tabs[element_id] = (name, self.tabs[element_id][1])
+            return {}
         if path.endswith("/features"):
             element_id = path.split("/e/")[1].split("/")[0]
             feature = {**body["feature"], "featureId": "F"}
@@ -560,6 +567,31 @@ def test_build_configures_a_feature_in_the_namespaces_onshape_stored():
     assert update["feature"]["namespace"] == stored
     size = update["feature"]["parameters"][0]["values"][0]["value"]
     assert (size["enumName"], size["namespace"]) == ("Size", stored)
+
+
+def test_build_finds_its_tab_by_id_and_renames_it_to_the_studios_name():
+    api = FakeApi({"Bolt": [], "Other": []})
+    built = build(api, WORKSPACE, studio(), "fs", "fsmv", element_id="e0", by_name=False)
+
+    assert (built.element_id, built.created, built.renamed_from) == ("e0", False, "Bolt")
+    assert api.tabs["e0"][0] == "Screw"
+    assert not any(path == "/partstudios/d/d/w/w" for _, path, _ in api.requests)
+    # Named already: nothing to rename
+    built = build(api, WORKSPACE, studio(), "fs", "fsmv", element_id="e0", by_name=False)
+    assert built.renamed_from is None
+    assert sum(path.startswith("/metadata/") and method == "POST" for method, path, _ in api.requests) == 1
+
+
+def test_build_takes_a_tab_by_name_only_when_told_to():
+    # A recorded tab that's gone falls back to the name
+    assert build(FakeApi({"Screw": []}), WORKSPACE, studio(), "fs", "fsmv", element_id="gone").element_id == "e0"
+    built = build(FakeApi({"Screw": []}), WORKSPACE, studio(), "fs", "fsmv", element_id="gone", by_name=False)
+    assert (built.element_id, built.created) == ("new", True)
+
+
+def test_build_refuses_to_rename_its_tab_onto_another():
+    with pytest.raises(ConfigureError, match="Bolt is renamed Screw, but the document has a Part Studio named that"):
+        build(FakeApi({"Bolt": [], "Screw": []}), WORKSPACE, studio(), "fs", "fsmv", element_id="e0")
 
 
 def test_build_reports_a_feature_that_fails_to_regenerate():
