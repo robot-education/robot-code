@@ -196,7 +196,7 @@ class Remote(Protocol):
         by_name: bool = True,
     ) -> Built:
         """Makes a configured Part Studio in a workspace, from a Feature Studio there (see `configured_studios.build`;
-        4 or 5 calls, and 2 more to rename its tab)."""
+        4 or 5 calls)."""
         ...
 
     def diagnose_studio(self, instance: InstancePath, studio: ConfiguredStudio, built_tab: str) -> Diagnosis:

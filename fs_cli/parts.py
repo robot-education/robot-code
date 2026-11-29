@@ -5,8 +5,8 @@ the same, but it's built and released with its Part Studios:
 - `fs build SET` builds each Part Studio in the backend workspace (or with `--to`, another backend), named
   `<tab> (TEST)`, from the FeatureScript as pushed, to try a change. Nothing else is written.
 - `fs release SET` versions the backend document, points the set's frontend document (one of FRCDesignLib's or
-  ConfigLib's) at that version, builds each Part Studio there (in the tab it was built in before, found by its key, and
-  renamed if its tab's name changed) and writes the set's manifest beside them
+  ConfigLib's) at that version, builds each Part Studio there (in the tab it was built in before, found by its key,
+  whatever that's named now) and writes the set's manifest beside them
   (`<set>.parts.json`), records where they are beside their definition (`<definition>.studios.json`), and writes the
   definition's exports again. That's a soft release; a hard one (`--hard`) also versions the frontend and tags the
   release in git, as `fs publish` does for a soft one later. With `--to`, it does the same to a library document, a
@@ -133,8 +133,11 @@ def build_studios(
             )
         except ConfigureError as error:
             raise UsageError(str(error)) from error
-        if result.renamed_from is not None:
-            log(f"Renamed {result.renamed_from} to {studio.tab_name}")
+        if result.tab_name != studio.tab_name:
+            log(
+                f"{studio.tab_name} is built in the tab named {result.tab_name}: FRCDesignApp shows "
+                f"{studio.tab_name}, from the manifest. Rename the tab in Onshape to match."
+            )
         if result.status == "ERROR":
             raise UsageError(
                 f"{studio.tab_name}'s {studio.feature} fails to regenerate in its default configuration; "

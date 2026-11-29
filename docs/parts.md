@@ -120,8 +120,9 @@ A release, as `fs release` makes a FeatureScript's (see [Releasing](fs-cli.md#re
 
    Each studio is built in the tab it was released in before, found by the studio's key (`"screw"`): where
    `<definition>.studios.json` records it for that document, else the `elementId` in the manifest released there (one
-   more read). A tab whose name isn't the studio's `tab_name` any more is renamed, so renaming a studio needs nothing
-   done in Onshape first. A studio found neither way gets a new tab. The key is what ties the code to the tab, so never
+   more read). A tab whose name isn't the studio's `tab_name` keeps its name, and the release says so: the manifest
+   names each studio (`name`), which FRCDesignApp shows in place of the tab's, so renaming a studio needs nothing done
+   in Onshape. A studio found neither way gets a new tab. The key is what ties the code to the tab, so never
    change a released studio's key, as with its option ids. For now a release also takes a tab by its name, for tabs
    released before manifests named them (`TEMP:` in `fs_cli/parts.py`). `fs build`'s `(TEST)` tabs are always found by
    name, since nothing records them.
