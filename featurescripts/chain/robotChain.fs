@@ -54,6 +54,9 @@ export enum SprocketSelectionType
 const LINKS_BOUNDS = { (unitless) : [4, 100, 1e5] } as IntegerBoundSpec;
 const SPROCKET_TEETH_BOUNDS = { (unitless) : [5, 16, 500] } as IntegerBoundSpec;
 const IDLER_DIAMETER_BOUNDS = { (meter) : [1e-4, 0.0254, 500], (inch) : 1, (millimeter) : 25 } as LengthBoundSpec;
+const TENSIONER_LENGTH_BOUNDS = { (meter) : [1e-4, 0.0508, 500], (inch) : 2, (millimeter) : 50 } as LengthBoundSpec;
+const TENSIONER_INDEX_BOUNDS = { (unitless) : [1, 1, 1000] } as IntegerBoundSpec;
+const TARGET_ANGLE_BOUNDS = { (degree) : [0, 90, 36000] } as AngleBoundSpec;
 
 annotation {
         "Feature Type Name" : "Robot chain",
@@ -168,6 +171,40 @@ export const robotChain = defineFeature(function(context is Context, id is Id, d
             isButton(definition.selectClosestLinks);
         }
 
+        annotation { "Name" : "Inline tensioner", "UIHint" : ["REMEMBER_PREVIOUS_VALUE"] }
+        definition.inlineTensioner is boolean;
+
+        if (definition.inlineTensioner)
+        {
+            annotation { "Group Name" : "Inline tensioner", "Collapsed By Default" : false, "Driving Parameter" : "inlineTensioner" }
+            {
+                annotation { "Name" : "Tensioner length", "UIHint" : ["REMEMBER_PREVIOUS_VALUE"],
+                            "Description" : "How much of the chain the tensioner holds straight, end to end: it can't go around a sprocket." }
+                isLength(definition.tensionerLength, TENSIONER_LENGTH_BOUNDS);
+
+                annotation { "Name" : "Span",
+                            "Description" : "The straight run of chain it's on: span 1 runs from the first sprocket to the second, span 2 from the second to the next, and so on." }
+                isInteger(definition.tensionerSpan, TENSIONER_INDEX_BOUNDS);
+
+                annotation { "Name" : "Opposite end", "UIHint" : ["OPPOSITE_DIRECTION"] }
+                definition.tensionerOppositeEnd is boolean;
+
+                annotation { "Name" : "Angle on sprocket",
+                            "Description" : "The sprocket whose rotation the tensioner's travel is given in: 1 for the first, 2 for the second, and so on." }
+                isInteger(definition.tensionerSprocket, TENSIONER_INDEX_BOUNDS);
+
+                annotation { "Name" : "Show target angle", "UIHint" : ["REMEMBER_PREVIOUS_VALUE"] }
+                definition.showTargetAngle is boolean;
+
+                if (definition.showTargetAngle)
+                {
+                    annotation { "Name" : "Target angle", "UIHint" : ["REMEMBER_PREVIOUS_VALUE"],
+                                "Description" : "How far the sprocket turns from where it's modeled: the tensioner's shown where it is then." }
+                    isAngle(definition.targetAngle, TARGET_ANGLE_BOUNDS);
+                }
+            }
+        }
+
         annotation { "Group Name" : "Other options", "Collapsed By Default" : true }
         {
             annotation { "Name" : "Add mate connectors", "Default" : true, "UIHint" : ["REMEMBER_PREVIOUS_VALUE"] }
@@ -214,6 +251,10 @@ export const robotChain = defineFeature(function(context is Context, id is Id, d
             addSideFlipManipulators(context, id, chainPlane, sketch.arcs, counterClockwise);
             reportLength(context, id, definition, info, loopLength(circles, counterClockwise));
         }
+        if (definition.inlineTensioner)
+        {
+            showInlineTensioner(context, id, definition, info, chainPlane, circles, counterClockwise, sprockets.faceAttributes);
+        }
 
         const chain = createChain(context, id + "chain", definition, info, chainPlane, sketch, sprockets.faceAttributes);
         const name = definition.links ~ " link " ~ getChainTypeName(definition.chainType) ~ " chain";
@@ -240,8 +281,9 @@ export const robotChain = defineFeature(function(context is Context, id is Id, d
 /**
  * What's chosen for each sprocket or idler: a complex chain's `sprockets`' items, or a simple chain's two sprockets, as
  * maps of their `location`, `selectionType`, `sprocketType`, `teeth`, `idlerDiameter`, and `chainSide`, and the
- * `parameterName` of the location, and the `identity` to disambiguate what's made around it (a simple chain's
- * sprockets have none, so changing what's selected doesn't change what the chain's faces are).
+ * `parameterName` of the location and `teethParameterName` of the teeth, and the `identity` to disambiguate what's
+ * made around it (a simple chain's sprockets have none, so changing what's selected doesn't change what the chain's
+ * faces are).
  */
 function sprocketChoices(definition is map) returns array
 {
@@ -255,7 +297,8 @@ function sprocketChoices(definition is map) returns array
                         "sprocketType" : SprocketType.SPROCKET,
                         "teeth" : definition[name ~ "Teeth"],
                         "chainSide" : ChainSide.INSIDE,
-                        "parameterName" : name ~ "Location"
+                        "parameterName" : name ~ "Location",
+                        "teethParameterName" : name ~ "Teeth"
                     };
             });
     }
@@ -263,6 +306,7 @@ function sprocketChoices(definition is map) returns array
     for (var i, sprocket in definition.sprockets)
     {
         sprocket.parameterName = arrayParameterId("sprockets", i, "location");
+        sprocket.teethParameterName = arrayParameterId("sprockets", i, "teeth");
         sprocket.identity = sprocket.location;
         choices = append(choices, sprocket);
     }
@@ -278,6 +322,7 @@ function sprocketChoices(definition is map) returns array
  *      @field faceAttributes {array} : Each one's `ChainFaceAttribute`.
  *      @field fractional {array} : The parameters of pitch circles which aren't a whole number of teeth.
  *      @field otherChain {array} : The parameters of Robot sprockets for another chain.
+ *      @field oddTeeth {array} : The parameters of entered teeth (or pitch circles) which are odd.
  * }}
  */
 function readSprockets(context is Context, definition is map, info is map, choices is array) returns map
@@ -286,6 +331,7 @@ function readSprockets(context is Context, definition is map, info is map, choic
     var faceAttributes = [];
     var fractional = [];
     var otherChain = [];
+    var oddTeeth = [];
     for (var sprocket in choices)
     {
         const parameterName = sprocket.parameterName;
@@ -329,10 +375,18 @@ function readSprockets(context is Context, definition is map, info is map, choic
                     fractional = append(fractional, parameterName);
                 }
                 faceAttribute.teeth = round(pitchTeeth);
+                if (faceAttribute.teeth % 2 == 1)
+                {
+                    oddTeeth = append(oddTeeth, parameterName);
+                }
             }
             else
             {
                 faceAttribute.teeth = sprocket.teeth;
+                if (faceAttribute.teeth % 2 == 1)
+                {
+                    oddTeeth = append(oddTeeth, sprocket.teethParameterName);
+                }
             }
         }
         faceAttributes = append(faceAttributes, faceAttribute as ChainFaceAttribute);
@@ -341,7 +395,8 @@ function readSprockets(context is Context, definition is map, info is map, choic
             "planes" : planes,
             "faceAttributes" : faceAttributes,
             "fractional" : fractional,
-            "otherChain" : otherChain
+            "otherChain" : otherChain,
+            "oddTeeth" : oddTeeth
         };
 }
 
@@ -378,6 +433,7 @@ function sprocketCircle(info is map, sprocket is map, faceAttribute is ChainFace
  *      @field length {ValueWithUnits} : The length the path should be: the chain's, with the fit adjustment.
  *      @field fractional {array} : The parameters of pitch circles which aren't a whole number of teeth.
  *      @field otherChain {array} : The parameters of Robot sprockets for another chain.
+ *      @field oddTeeth {array} : The parameters of entered teeth (or pitch circles) which are odd.
  *      @field misaligned {array} : The parameters of sprockets and idlers not in the first one's plane.
  * }}
  */
@@ -499,7 +555,7 @@ function reportSimpleFit(context is Context, id is Id, definition is map, sprock
 
 /**
  * Reports a warning for each problem with the sprockets: pitch circles of a fraction of teeth, Robot sprockets for
- * another chain, and sprockets not in the first one's plane. Only the first status reported shows.
+ * another chain, sprockets not in the first one's plane, and odd teeth. Only the last of them reported shows.
  */
 function reportSprocketWarnings(context is Context, id is Id, sprockets is map)
 {
@@ -516,6 +572,12 @@ function reportSprocketWarnings(context is Context, id is Id, sprockets is map)
     {
         reportFeatureWarning(context, id, "A selected sprocket or idler isn't lined up with the first: the chain goes around where it is in the first one's plane.",
             sprockets.misaligned);
+    }
+    if (sprockets.oddTeeth != [])
+    {
+        // Odd tooth sprockets work, but few are sold: most have an even number of teeth
+        reportFeatureWarning(context, id, "A sprocket has an odd number of teeth, which few sold sprockets have: check that one's available.",
+            sprockets.oddTeeth);
     }
 }
 
@@ -666,8 +728,214 @@ function addSideFlipManipulators(context is Context, id is Id, chainPlane is Pla
     addManipulators(context, id, manipulators);
 }
 
+const TENSIONER_END_MANIPULATOR = "tensionerEndManipulator";
+
+/**
+ * An inline tensioner's span: the line of the chain's path from sprocket `span` (counting from 0) to the next, with the
+ * tensioner at its start (or its end, if `oppositeEnd`), and how far it can travel along it before it reaches the
+ * sprocket at its other end.
+ *
+ * @returns {{
+ *      @field base {Vector} : The tensioner's end of the span, in the chain's plane.
+ *      @field along {Vector} : The unit direction it travels in, toward the span's other end.
+ *      @field spanLength {ValueWithUnits} :
+ *      @field travel {ValueWithUnits} : How far it can travel: negative if it's longer than the span.
+ * }}
+ */
+export function tensionerSpan(circles is array, counterClockwise is boolean, span is number, oppositeEnd is boolean, length is ValueWithUnits) returns map
+{
+    // The line into each circle from the one before it: sprocket `span`'s out is the next one's in
+    const line = loopConnectingPoints(circles, counterClockwise)[(span + 1) % size(circles)];
+    const spanLength = norm(line[1] - line[0]);
+    const direction = (line[1] - line[0]) / spanLength;
+    return {
+            "base" : oppositeEnd ? line[1] : line[0],
+            "along" : oppositeEnd ? -direction : direction,
+            "spanLength" : spanLength,
+            "travel" : spanLength - length
+        };
+}
+
+/**
+ * Which way a circle turns, around the chain's plane's normal (1 counter clockwise, -1 clockwise), as the tensioner
+ * travels away from its end: the chain moves forward along the path (in its circles' order) from a span's start.
+ */
+export function tensionerTurnDirection(circle is BoundaryCircle, counterClockwise is boolean, oppositeEnd is boolean) returns number
+{
+    return (counterClockwise ? 1 : -1) * (circle.flipped ? -1 : 1) * (oppositeEnd ? -1 : 1);
+}
+
+/**
+ * How far a circle turns as the chain moves `travel` around it.
+ */
+export function chainTravelAngle(circle is BoundaryCircle, travel is ValueWithUnits) returns ValueWithUnits
+{
+    return travel / circle.radius * radian;
+}
+
+/**
+ * What a sprocket or idler is called in messages: a simple chain's "sprocket one" or "sprocket two", or a complex
+ * chain's by its place in the list, like "sprocket 2" or "idler 3".
+ */
+function sprocketName(definition is map, index is number, faceAttribute is ChainFaceAttribute) returns string
+{
+    if (isSimpleChain(definition))
+    {
+        return "sprocket " ~ (index == 0 ? "one" : "two");
+    }
+    return (faceAttribute.sprocketType == SprocketType.IDLER ? "idler " : "sprocket ") ~ (index + 1);
+}
+
+/**
+ * Shows an inline tensioner on its span (see `tensionerSpan`): where it is (blue), the farthest it can travel (orange),
+ * with an arc of how far that turns the chosen sprocket, and where it is at the target angle (green, or red if it's
+ * run into a sprocket by then). Reports how far it can travel as info, or a warning if it's longer than its span or
+ * can't reach the target angle. A flip manipulator moves it to the span's other end.
+ */
+function showInlineTensioner(context is Context, id is Id, definition is map, info is map, chainPlane is Plane, circles is array,
+    counterClockwise is boolean, faceAttributes is array)
+{
+    const count = size(circles);
+    if (definition.tensionerSpan > count)
+    {
+        throw regenError("The chain has " ~ count ~ " spans: choose one of them for the tensioner.", ["tensionerSpan"]);
+    }
+    if (definition.tensionerSprocket > count)
+    {
+        throw regenError("The chain goes around " ~ count ~ " sprockets and idlers: choose one of them to give the angle on.", ["tensionerSprocket"]);
+    }
+    const span = tensionerSpan(circles, counterClockwise, definition.tensionerSpan - 1, definition.tensionerOppositeEnd, definition.tensionerLength);
+    const index = definition.tensionerSprocket - 1;
+    const circle = circles[index];
+    const name = sprocketName(definition, index, faceAttributes[index]);
+    const turn = tensionerTurnDirection(circle, counterClockwise, definition.tensionerOppositeEnd);
+
+    // The tensioner `offset` along the span from its end, as a box around the chain, twice as tall as its plates
+    const showTensioner = function(offset is ValueWithUnits, color is DebugColor)
+        {
+            showChainBox(context, chainPlane, span.base + span.along * offset, span.base + span.along * (offset + definition.tensionerLength),
+                info.plateHeight, info.width / 2, color);
+        };
+    const middle = span.base + span.along * definition.tensionerLength / 2;
+    // Arcs inside the sprocket's circle, starting toward the tensioner
+    const arcRadius = circle.radius * 0.75;
+    const startAngle = atan2(middle[1] - circle.location[1], middle[0] - circle.location[0]);
+
+    const forward = span.along * (definition.tensionerOppositeEnd ? -1 : 1);
+    addManipulators(context, id, {
+                (TENSIONER_END_MANIPULATOR) : flipManipulator({
+                        "base" : planeToWorld(chainPlane, middle),
+                        // Along the span, start to end: flipped, it points back, the way the tensioner travels from the end
+                        "direction" : (chainPlane.x * forward[0] + yAxis(chainPlane) * forward[1]),
+                        "flipped" : definition.tensionerOppositeEnd
+                    })
+            });
+
+    if (span.travel < 0 * meter)
+    {
+        showTensioner(0 * meter, DebugColor.RED);
+        reportFeatureWarning(context, id, "The tensioner is " ~ makeValueString(definition.unitSystem, -span.travel) ~
+                " longer than its span: choose a longer span, or a shorter tensioner.", ["tensionerLength", "tensionerSpan"]);
+        return;
+    }
+    showTensioner(0 * meter, DebugColor.BLUE);
+    showTensioner(span.travel, DebugColor.ORANGE);
+    const maxAngle = chainTravelAngle(circle, span.travel);
+    showArc(context, chainPlane, circle.location, arcRadius, startAngle, turn * maxAngle, DebugColor.ORANGE);
+
+    if (definition.showTargetAngle)
+    {
+        const targetTravel = definition.targetAngle / radian * circle.radius;
+        const reaches = tolerantLessThanOrEqual(targetTravel, span.travel);
+        const color = reaches ? DebugColor.GREEN : DebugColor.RED;
+        showTensioner(targetTravel, color);
+        showSpoke(context, chainPlane, circle.location, arcRadius, startAngle + turn * definition.targetAngle, color);
+        if (!reaches)
+        {
+            // The tensioner reaches sprocket one after 95.2° of sprocket one's rotation, short of the target angle.
+            reportFeatureWarning(context, id, "The tensioner reaches a sprocket after " ~ angleString(maxAngle) ~ " of " ~ name ~
+                    "'s rotation, short of the target angle.", ["targetAngle"]);
+            return;
+        }
+    }
+    // The tensioner can travel 2.35 in before it reaches a sprocket: 95.2° of sprocket one's rotation.
+    reportFeatureInfo(context, id, "The tensioner can travel " ~ makeValueString(definition.unitSystem, span.travel) ~
+            " before it reaches a sprocket: " ~ angleString(maxAngle) ~ " of " ~ name ~ "'s rotation.");
+}
+
+/**
+ * An angle in degrees, to a tenth of a degree, for messages.
+ */
+function angleString(angle is ValueWithUnits) returns string
+{
+    return roundToPrecision(angle / degree, 1) ~ "°";
+}
+
+/**
+ * Shows a box (as debug lines) around a section of the chain from `start` to `end` (in its plane), `halfHeight` each side
+ * of its path and `halfWidth` each side of its plane.
+ */
+function showChainBox(context is Context, chainPlane is Plane, start is Vector, end is Vector, halfHeight is ValueWithUnits,
+    halfWidth is ValueWithUnits, color is DebugColor)
+{
+    const direction = normalize(end - start);
+    const across = vector(-direction[1], direction[0]) * halfHeight;
+    const corners2d = [start + across, end + across, end - across, start - across];
+    var faces = [];
+    for (var side in [-1, 1])
+    {
+        faces = append(faces, mapArray(corners2d, function(corner)
+                {
+                    return planeToWorld(chainPlane, corner) + chainPlane.normal * side * halfWidth;
+                }));
+    }
+    for (var i = 0; i < 4; i += 1)
+    {
+        for (var face in faces)
+        {
+            addDebugLine(context, face[i], face[(i + 1) % 4], color);
+        }
+        addDebugLine(context, faces[0][i], faces[1][i], color);
+    }
+}
+
+/**
+ * Shows an arc (as debug lines) around `center` (in the chain's plane), from `startAngle`, `sweep` around (counter
+ * clockwise if it's positive), with a spoke at each end; once around at most.
+ */
+function showArc(context is Context, chainPlane is Plane, center is Vector, radius is ValueWithUnits, startAngle is ValueWithUnits,
+    sweep is ValueWithUnits, color is DebugColor)
+{
+    const clamped = sweep > 0 * radian ? min(sweep, 360 * degree) : max(sweep, -360 * degree);
+    const segments = max(ceil(abs(clamped) / (10 * degree)), 1);
+    const at = function(angle is ValueWithUnits) returns Vector
+        {
+            return planeToWorld(chainPlane, center + vector(cos(angle), sin(angle)) * radius);
+        };
+    for (var i = 0; i < segments; i += 1)
+    {
+        addDebugLine(context, at(startAngle + clamped * i / segments), at(startAngle + clamped * (i + 1) / segments), color);
+    }
+    showSpoke(context, chainPlane, center, radius, startAngle, color);
+    showSpoke(context, chainPlane, center, radius, startAngle + clamped, color);
+}
+
+/**
+ * Shows a line (as a debug line) from `center` (in the chain's plane) out `radius` at `angle`.
+ */
+function showSpoke(context is Context, chainPlane is Plane, center is Vector, radius is ValueWithUnits, angle is ValueWithUnits, color is DebugColor)
+{
+    addDebugLine(context, planeToWorld(chainPlane, center), planeToWorld(chainPlane, center + vector(cos(angle), sin(angle)) * radius), color);
+}
+
 export function robotChainManipulatorChange(context is Context, definition is map, newManipulators is map) returns map
 {
+    const tensionerEnd = newManipulators[TENSIONER_END_MANIPULATOR];
+    if (tensionerEnd != undefined)
+    {
+        definition.tensionerOppositeEnd = tensionerEnd.flipped;
+        return definition;
+    }
     for (var key, manipulator in newManipulators)
     {
         const parsed = match(key, CHAIN_SIDE_FLIP_MANIPULATOR ~ "\\.(\\d+)");

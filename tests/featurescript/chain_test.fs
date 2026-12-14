@@ -1,6 +1,7 @@
 FeatureScript 2960;
 import(path : "onshape/std/common.fs", version : "2960.0");
 import(path : "chain/robotChain.fs", version : "");
+import(path : "core/loop.fs", version : "");
 import(path : "testing.fs", version : "");
 
 export function testSprocketPitchDiameters()
@@ -46,4 +47,64 @@ export function testPitchCircleTeeth()
 {
     expectNear(pitchCircleTeeth(0.25 * inch, getSprocketRadius(0.25 * inch, 22)), 22, 1e-9);
     expectEqual(pitchCircleTeeth(0.25 * inch, 0.1 * inch), undefined);
+}
+
+// Two 1 in circles 10 in apart, counter clockwise: the path runs along y = -1 in from the first to the second
+function twoCircles() returns array
+{
+    return [
+            { "location" : vector(0, 0) * inch, "radius" : 1 * inch, "flipped" : false } as BoundaryCircle,
+            { "location" : vector(10, 0) * inch, "radius" : 1 * inch, "flipped" : false } as BoundaryCircle
+        ];
+}
+
+export function testTensionerSpanFromStart()
+{
+    const span = tensionerSpan(twoCircles(), true, 0, false, 2 * inch);
+    expectNear(norm(span.base - vector(0, -1) * inch), 0 * inch, 1e-9 * inch);
+    expectNear(norm(span.along - vector(1, 0)), 0, 1e-9);
+    expectNear(span.spanLength, 10 * inch, 1e-9 * inch);
+    expectNear(span.travel, 8 * inch, 1e-9 * inch);
+}
+
+export function testTensionerSpanFromEnd()
+{
+    // From the second span's end: it runs back along y = 1 in, from the second circle to the first
+    const span = tensionerSpan(twoCircles(), true, 1, true, 2 * inch);
+    expectNear(norm(span.base - vector(0, 1) * inch), 0 * inch, 1e-9 * inch);
+    expectNear(norm(span.along - vector(1, 0)), 0, 1e-9);
+    expectNear(span.travel, 8 * inch, 1e-9 * inch);
+}
+
+export function testTensionerLongerThanSpan()
+{
+    expectNear(tensionerSpan(twoCircles(), true, 0, false, 12 * inch).travel, -2 * inch, 1e-9 * inch);
+}
+
+export function testTensionerTurnDirection()
+{
+    const circles = twoCircles();
+    // The bottom of the loop moving toward +x turns both circles counter clockwise
+    expectEqual(tensionerTurnDirection(circles[0], true, false), 1);
+    expectEqual(tensionerTurnDirection(circles[0], true, true), -1);
+    expectEqual(tensionerTurnDirection(circles[0], false, false), -1);
+    var outside = circles[1];
+    outside.flipped = true;
+    expectEqual(tensionerTurnDirection(outside, true, false), -1);
+}
+
+export function testChainTravelAngle()
+{
+    // Its circumference turns it once
+    const circle = { "location" : vector(0, 0) * inch, "radius" : 2 * inch, "flipped" : false } as BoundaryCircle;
+    expectNear(chainTravelAngle(circle, 4 * PI * inch), 360 * degree, 1e-9 * degree);
+    expectNear(chainTravelAngle(circle, 1 * inch), 0.5 * radian, 1e-9 * degree);
+}
+
+export function testTensionerEndManipulator()
+{
+    const definition = { "tensionerOppositeEnd" : false, "startOffset" : false };
+    expectEqual(robotChainManipulatorChange(newContext(), definition, { "tensionerEndManipulator" : { "flipped" : true } }).tensionerOppositeEnd, true);
+    expectEqual(robotChainManipulatorChange(newContext(), { "tensionerOppositeEnd" : true, "startOffset" : false },
+                { "tensionerEndManipulator" : { "flipped" : false } }).tensionerOppositeEnd, false);
 }
